@@ -73,11 +73,11 @@ def default_jobs() -> int:
     return max(1, min(cpus, int(available_gb * 0.8 / JOB_MEMORY_GB)))
 
 
-def write_ogg(path: Path, audio: np.ndarray, sample_rate: int) -> None:
+def write_ogg(path: Path, audio: np.ndarray, sample_rate: int, compression: float = OGG_COMPRESSION) -> None:
     """Write Ogg Vorbis in one-second blocks: libsndfile's Vorbis encoder can segfault when
     handed a long buffer (about a minute of stereo) in a single write."""
     with sf.SoundFile(path, "w", samplerate=sample_rate, channels=audio.shape[1], format="OGG",
-                      subtype="VORBIS", compression_level=OGG_COMPRESSION) as f:
+                      subtype="VORBIS", compression_level=compression) as f:
         for start in range(0, len(audio), sample_rate):
             f.write(audio[start : start + sample_rate])
 

@@ -66,6 +66,8 @@ make export PICK="meadow:3"                  # -> export/meadow/
 | `make sfx KIND=coin SEEDS=1-16` | Generates sound effects (`KIND` optional, default all; `KIND=coin,jump` works). |
 | `make sfx-check [KIND=...] [SEEDS=...]` | Validates built sound effects, including a rebuild-and-compare of one seed per kind. |
 | `make sfx-export PICK="coin:3 hit:2,7" [OUT=path] [WAV=1]` | Copies chosen effects into `export/sfx/` with stable names. |
+| `make compress [LEVEL=...] [Q=2]` | Writes smaller Ogg Vorbis copies of the built stems at quality `Q` (0-10, default 2) next to the originals, e.g. `..._seed3_q2.ogg`. See [Smaller Ogg files](#smaller-ogg-files). |
+| `make sfx-compress [KIND=...] [Q=2]` | The same for sound effects. |
 | `make test` | Unit tests. |
 | `make clean` | Removes Python caches. Never touches `stems/`, `sounds/` or `export/`. |
 
@@ -105,6 +107,23 @@ export/volcano/
 Pick seeds per cue with `LEVEL.CUE:SEED`, e.g. `PICK="volcano.calm:3 volcano.action:7"`.
 Add `WAV=1` to copy the WAV masters too. Exporting again into the same folder overwrites those
 files and merges `selection.json`.
+
+### Smaller Ogg files
+
+The regular Ogg files are encoded at about Vorbis quality 6. For a smaller download,
+`make compress` adds a second copy of every stem at a lower quality (default 2, about half
+the size), encoded from the WAV master and written next to it:
+
+```
+stems/volcano/calm/seed3/volcano_calm_pads_seed3.ogg      original, untouched
+stems/volcano/calm/seed3/volcano_calm_pads_seed3_q2.ogg   compressed copy
+```
+
+Run it again after a rebuild: copies older than their WAV are re-encoded, the rest are skipped
+(`--force` re-encodes everything). The copies keep the exact sample length, so they loop
+like the originals. Any file, or any folder of WAVs, works directly, e.g. after
+`make export PICK="volcano:3" WAV=1`: `.venv/bin/python -m render.compress -q 3 export/volcano/`. Previews have no WAV master and
+are left alone unless you pass them explicitly.
 
 **Loudness:** each cue's full mix (all 5 stems) is normalised to -16 LUFS with a -1 dBTP
 ceiling. Every stem of a cue gets the same gain, so the stems still add up to the preview.
@@ -356,7 +375,7 @@ a `.json` file next to each effect.
 | `generators/<level>.py` | one spec per level; `LEVELS` in `generators/__init__.py` lists them |
 | `generators/common/arranger.py` | the data-driven arranger: part writers, drum grooves, phrase plans |
 | `generators/common/` | bar grid, keys and chords, seeded RNG, Markov melody, motifs, MIDI writer |
-| `render/` | `make_stems` (the pipeline CLI), FluidSynth rendering, loops, mastering, `export` |
+| `render/` | `make_stems` (the pipeline CLI), FluidSynth rendering, loops, mastering, `export`, `compress` |
 | `sfx/` | sound effects: `synth` (the synthesiser), `presets` (kinds), `finish` (trim, fades, level), `make_sfx`, `export` |
 | `checks/` | validation: MIDI, audio, determinism; `checks.run` is the CLI (`checks.check_sfx` for sound effects) |
 | `tests/` | unit tests and a 25-seed fuzz of every level and sound-effect kind |

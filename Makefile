@@ -9,6 +9,7 @@
 #   OUT     for `make export`: destination folder          (default export/)
 #   WAV     for `make export`: set WAV=1 to copy the WAV masters too
 #   KIND    for the sfx targets: kind of effect or comma-separated list (see `make sfx-list`)
+#   Q       for the compress targets: Vorbis quality 0-10   (default 2)
 
 PY    := .venv/bin/python
 SEEDS ?= 1-8
@@ -19,12 +20,14 @@ PICK  ?=
 OUT   ?=
 WAV   ?=
 KIND  ?=
+Q     ?= 2
 
 GEN_ARGS = --seeds $(SEEDS) $(if $(CUES),--cues $(CUES)) $(if $(JOBS),--jobs $(JOBS))
+comma := ,
 SEEDS_IF_GIVEN = $(if $(filter command line,$(origin SEEDS)),--seeds $(SEEDS))
 
 .DEFAULT_GOAL := help
-.PHONY: help setup list music level check check-full test export clean venv sfx sfx-list sfx-check sfx-export
+.PHONY: help setup list music level check check-full test export clean venv sfx sfx-list sfx-check sfx-export compress sfx-compress
 
 help:  ## show this help
 	@echo "Usage: make <target> [LEVEL=...] [SEEDS=...] [CUES=...] [JOBS=...]"
@@ -78,6 +81,12 @@ sfx-check: venv  ## technical checks on built sound effects (KIND optional)
 sfx-export: venv  ## copy chosen effects to OUT, e.g. PICK="coin:3 hit:2,7"
 	@test -n "$(PICK)" || { echo "usage: make sfx-export PICK=\"coin:3 hit:2,7\" [OUT=path] [WAV=1]"; exit 2; }
 	$(PY) -m sfx.export $(PICK) $(if $(OUT),--out $(OUT)) $(if $(WAV),--wav)
+
+compress: venv  ## extra small Ogg copies of built stems at quality Q, e.g. *_q2.ogg (LEVEL optional)
+	$(PY) -m render.compress --area $(or $(LEVEL),all) -q $(Q) $(if $(JOBS),--jobs $(JOBS))
+
+sfx-compress: venv  ## extra small Ogg copies of built sound effects at quality Q (KIND optional)
+	$(PY) -m render.compress $(if $(KIND),$(addprefix sounds/,$(subst $(comma), ,$(KIND))),sounds) -q $(Q) $(if $(JOBS),--jobs $(JOBS))
 
 clean:  ## remove Python caches (never touches stems/, sounds/ or export/)
 	find . -path ./.venv -prune -o -type d \( -name __pycache__ -o -name .pytest_cache \) -print -exec rm -rf {} +
