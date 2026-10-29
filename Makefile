@@ -8,6 +8,7 @@
 #   PICK    for `make export`: LEVEL:SEED or LEVEL.CUE:SEED, space-separated
 #   OUT     for `make export`: destination folder          (default export/)
 #   WAV     for `make export`: set WAV=1 to copy the WAV masters too
+#   KIND    for the sfx targets: kind of effect or comma-separated list (see `make sfx-list`)
 
 PY    := .venv/bin/python
 SEEDS ?= 1-8
@@ -17,11 +18,13 @@ JOBS  ?=
 PICK  ?=
 OUT   ?=
 WAV   ?=
+KIND  ?=
 
 GEN_ARGS = --seeds $(SEEDS) $(if $(CUES),--cues $(CUES)) $(if $(JOBS),--jobs $(JOBS))
+SEEDS_IF_GIVEN = $(if $(filter command line,$(origin SEEDS)),--seeds $(SEEDS))
 
 .DEFAULT_GOAL := help
-.PHONY: help setup list music level check check-full test export clean venv
+.PHONY: help setup list music level check check-full test export clean venv sfx sfx-list sfx-check sfx-export
 
 help:  ## show this help
 	@echo "Usage: make <target> [LEVEL=...] [SEEDS=...] [CUES=...] [JOBS=...]"
@@ -31,6 +34,8 @@ help:  ## show this help
 	@echo "Examples:"
 	@echo "  make level LEVEL=volcano SEEDS=1-20"
 	@echo "  make export PICK=\"volcano:3 keep.boss:7\""
+	@echo "  make sfx KIND=coin SEEDS=1-16"
+	@echo "  make sfx-export PICK=\"coin:3 hit:2,7\""
 
 setup:  ## one-time setup: venv, Python packages, soundfont
 	@scripts/setup.sh
@@ -49,7 +54,7 @@ level: venv  ## generate SEEDS for LEVEL (required)
 	$(PY) -m render.make_stems --area $(LEVEL) $(GEN_ARGS)
 
 check: venv  ## technical checks on built stems (LEVEL optional, default all)
-	$(PY) -m checks.run --area $(or $(LEVEL),all) $(if $(filter command line,$(origin SEEDS)),--seeds $(SEEDS))
+	$(PY) -m checks.run --area $(or $(LEVEL),all) $(SEEDS_IF_GIVEN)
 
 check-full: venv  ## checks plus a rebuild-and-compare determinism test
 	$(PY) -m checks.run --area $(or $(LEVEL),all) --determinism
@@ -61,5 +66,18 @@ export: venv  ## copy chosen seeds to OUT with stable names, e.g. PICK="volcano:
 	@test -n "$(PICK)" || { echo "usage: make export PICK=\"volcano:3 meadow.action:5\" [OUT=path] [WAV=1]"; exit 2; }
 	$(PY) -m render.export $(PICK) $(if $(OUT),--out $(OUT)) $(if $(WAV),--wav)
 
-clean:  ## remove Python caches (never touches stems/ or export/)
+sfx-list: venv  ## list kinds of sound effect
+	@$(PY) -m sfx.make_sfx --list
+
+sfx: venv  ## generate SEEDS of sound effects (KIND optional, default all)
+	$(PY) -m sfx.make_sfx --kind $(or $(KIND),all) --seeds $(SEEDS)
+
+sfx-check: venv  ## technical checks on built sound effects (KIND optional)
+	$(PY) -m checks.check_sfx --kind $(or $(KIND),all) $(SEEDS_IF_GIVEN) --determinism
+
+sfx-export: venv  ## copy chosen effects to OUT, e.g. PICK="coin:3 hit:2,7"
+	@test -n "$(PICK)" || { echo "usage: make sfx-export PICK=\"coin:3 hit:2,7\" [OUT=path] [WAV=1]"; exit 2; }
+	$(PY) -m sfx.export $(PICK) $(if $(OUT),--out $(OUT)) $(if $(WAV),--wav)
+
+clean:  ## remove Python caches (never touches stems/, sounds/ or export/)
 	find . -path ./.venv -prune -o -type d \( -name __pycache__ -o -name .pytest_cache \) -print -exec rm -rf {} +

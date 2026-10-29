@@ -9,6 +9,7 @@ soundfonts/
 
 # Generated audio (rebuild from seeds)
 stems/
+sounds/
 export/
 
 # Game-specific code and notes (see local/README.md)

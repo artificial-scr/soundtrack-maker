@@ -19,6 +19,10 @@ same files, bit for bit.
 > reef, autumn, crystal caves, crimson keep), each with its own key, tempo and instruments.
 > Use them, change them, or add your own (see [Adding a level](#adding-a-level)).
 
+It also makes short **sound effects** (coins, jumps, lasers, hits, explosions, UI blips...)
+with a small procedural synthesiser, from seeds in the same way. See
+[Sound effects](#sound-effects).
+
 ## Requirements
 
 - Linux (tested on Ubuntu 24.04)
@@ -58,8 +62,12 @@ make export PICK="meadow:3"                  # -> export/meadow/
 | `make check [LEVEL=...] [SEEDS=...]` | Validates built files (see [Checks](#checks)). Exits non-zero on failure. |
 | `make check-full` | Checks plus a rebuild of one seed per cue to prove determinism. |
 | `make export PICK="volcano:3 keep.boss:7" [OUT=path] [WAV=1]` | Copies chosen seeds into a clean folder with stable names (`WAV=1` adds the WAV masters). |
+| `make sfx-list` | Shows the kinds of sound effect. |
+| `make sfx KIND=coin SEEDS=1-16` | Generates sound effects (`KIND` optional, default all; `KIND=coin,jump` works). |
+| `make sfx-check [KIND=...] [SEEDS=...]` | Validates built sound effects, including a rebuild-and-compare of one seed per kind. |
+| `make sfx-export PICK="coin:3 hit:2,7" [OUT=path] [WAV=1]` | Copies chosen effects into `export/sfx/` with stable names. |
 | `make test` | Unit tests. |
-| `make clean` | Removes Python caches. Never touches `stems/` or `export/`. |
+| `make clean` | Removes Python caches. Never touches `stems/`, `sounds/` or `export/`. |
 
 `SEEDS` takes ranges and lists: `1-8`, `3,7,12`, `1-4,9`. `JOBS=4` limits parallel workers.
 
@@ -259,17 +267,69 @@ Effects (`fx`) keys per stem: `highpass`, `lowpass` (Hz), `compressor` (threshol
 `chorus` (rate Hz, depth 0-1, mix), `delay` (beats, feedback, mix), `reverb` (room size, wet),
 `gain_db`. Defaults are in `render/master.py`.
 
+## Sound effects
+
+Short one-shot effects, built by a small synthesiser in numpy (`sfx/`): oscillators (sine,
+triangle, band-limited saw and square, sample-and-hold noise), pitch glides, steps and
+vibrato, attack/hold/decay envelopes with punch, swept filters, and drive, bit-crush, echo
+and reverb. No samples, soundfonts or models are involved. Each **kind** of effect is a
+preset that turns a seed into synth settings, the way a level turns a seed into an
+arrangement:
+
+| Kind | Sound |
+|---|---|
+| `blip` | UI hover / select: a very short tone, sometimes two-tone |
+| `confirm` | UI accept / success: two or three rising notes |
+| `deny` | UI cancel / error: a falling pair of notes, or a double buzz |
+| `coin` | pickup: a bright tone that jumps up once |
+| `jump` | a short upward pitch sweep |
+| `laser` | shot: a fast downward sweep, sometimes with a noise burst |
+| `hit` | hit / hurt: a noise crack over a falling low tone |
+| `explosion` | crunchy noise falling in pitch and brightness, with a sub thump |
+| `powerup` | a rising sweep with vibrato, or a fast rising arpeggio |
+| `whoosh` | swing / dash: filtered noise that swells and opens up |
+
+```bash
+make sfx KIND=coin SEEDS=1-16                # generate 16 coins
+for f in sounds/coin/coin_seed*.ogg; do echo "$f"; ffplay -nodisp -autoexit "$f"; done
+make sfx-check KIND=coin
+make sfx-export PICK="coin:3 hit:2,7,11"     # -> export/sfx/coin.ogg, hit_1.ogg, hit_2.ogg, hit_3.ogg
+```
+
+Output:
+
+```
+sounds/<kind>/
+├── <kind>_seed<N>.ogg     mono Ogg Vorbis, 48 kHz       ← for the game
+├── <kind>_seed<N>.wav     24-bit WAV master
+└── <kind>_seed<N>.json    synth settings, length, level, code hashes, tool versions
+```
+
+Every effect is under 3 seconds, trimmed so it starts at once and ends in silence (10 ms
+fade-out), and peak-normalised to just under -1 dBTP. Effects are not loudness-matched to
+each other or to the music: set relative levels in the game. Exporting several seeds of
+one kind (`hit:2,7,11`) numbers them, for games that pick a random variant; exporting a kind
+again replaces its earlier files in the destination.
+
+`make sfx-check` checks length, format, silence, clipping, true peak, leading silence, the
+last sample, and that a rebuild is byte-identical.
+
+To add a kind, write a function `(rng) -> Sound` in `sfx/presets.py` and register it in
+`KINDS`. `make test` fuzzes 25 seeds of every kind for length, level and a clean ending.
+
 ## Reproducibility and logging
 
 The same seed, code and soundfont give identical files. Every build writes a `build.json`
 next to its stems (parameters, instruments, loudness, tool versions, soundfont and generator
-hashes) and appends one line to [`MANIFEST.md`](MANIFEST.md).
+hashes) and appends one line to [`MANIFEST.md`](MANIFEST.md). Sound effects do the same, with
+a `.json` file next to each effect.
 
 ## Licences
 
 - **This project's code**: MIT, see [`LICENSE`](LICENSE).
-- **Music you generate**: yours. No machine-learning model or training data is involved: the
-  notes come from the rules and random seeds in this code, the sounds from the soundfont below.
+- **Music and sound effects you generate**: yours. No machine-learning model or training data
+  is involved: the notes come from the rules and random seeds in this code, the music's sounds
+  from the soundfont below, and the sound effects entirely from the synthesiser in `sfx/`.
 - **GeneralUser GS soundfont** (downloaded by `make setup`, not redistributed here) by
   S. Christian Collins: free for private and commercial music production. See
   `soundfonts/GeneralUser-GS-LICENSE.txt`.
@@ -297,10 +357,11 @@ hashes) and appends one line to [`MANIFEST.md`](MANIFEST.md).
 | `generators/common/arranger.py` | the data-driven arranger: part writers, drum grooves, phrase plans |
 | `generators/common/` | bar grid, keys and chords, seeded RNG, Markov melody, motifs, MIDI writer |
 | `render/` | `make_stems` (the pipeline CLI), FluidSynth rendering, loops, mastering, `export` |
-| `checks/` | validation: MIDI, audio, determinism; `checks.run` is the CLI |
-| `tests/` | unit tests and a 25-seed fuzz of every level |
+| `sfx/` | sound effects: `synth` (the synthesiser), `presets` (kinds), `finish` (trim, fades, level), `make_sfx`, `export` |
+| `checks/` | validation: MIDI, audio, determinism; `checks.run` is the CLI (`checks.check_sfx` for sound effects) |
+| `tests/` | unit tests and a 25-seed fuzz of every level and sound-effect kind |
 | `motifs/` | your hand-written themes (never modified by the tools) |
 | `scripts/setup.sh` | the setup script behind `make setup` |
 | `local/` | your game-specific generators and notes, git-ignored |
-| `stems/`, `export/`, `soundfonts/` | generated or downloaded, git-ignored |
+| `stems/`, `sounds/`, `export/`, `soundfonts/` | generated or downloaded, git-ignored |
 | `MANIFEST.md` | log of tools, licences and every build |
