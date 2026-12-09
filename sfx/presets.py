@@ -15,7 +15,7 @@ from typing import Callable
 
 from generators.common.rng import sub_rng
 
-from .synth import Layer, Sound
+from .synth import VOWELS, Layer, Modes, Sound, Voice
 
 # Pleasant pitch-step ratios (just intervals) for chimes and arpeggios.
 THIRD, FOURTH, FIFTH, SIXTH, OCTAVE = 5 / 4, 4 / 3, 3 / 2, 5 / 3, 2.0
@@ -163,9 +163,111 @@ def whoosh(rng: random.Random) -> Sound:
                  noise_seed=_noise_seed(rng))
 
 
+# ---- building blocks for impacts and crowds (also used by game-specific kinds in local/sfx) ----
+
+# Mode ratios of a few struck objects. A ring's in-plane bending modes go as
+# n(n^2-1)/sqrt(n^2+1) (n = 2, 3, 4, 5); a free bar's as (2n+1)^2 / 9; the hollow shell
+# and wood block are by ear.
+RING_RATIOS = (1.0, 2.83, 5.43, 8.8)
+BAR_RATIOS = (1.0, 2.76, 5.40, 8.93)
+SHELL_RATIOS = (1.0, 1.52, 2.13, 2.71)
+WOOD_RATIOS = (1.0, 2.57, 4.21, 6.3)
+
+
+def modes(rng: random.Random, freq: float, ratios: tuple[float, ...], decay: float, *, tilt: float = 0.6,
+          damping: float = 0.65, drop: float = 0.0, start: float = 0.0, gain: float = 1.0) -> Modes:
+    """A struck object: each higher mode is `tilt` times as loud and decays `damping` times as fast,
+    with a little seeded detuning so no two strikes are identical."""
+    ratios = tuple(r * _u(rng, 0.985, 1.015) if i else r for i, r in enumerate(ratios))
+    return Modes(freq, ratios, tuple(decay * damping**i for i in range(len(ratios))),
+                 tuple(tilt**i * _u(rng, 0.7, 1.0) for i in range(len(ratios))),
+                 drop=drop, drop_time=0.012, start=start, gain=gain)
+
+
+def tick(rng: random.Random, centre: tuple[float, float], decay: tuple[float, float], *, q: float = 1.5,
+         start: float = 0.0, gain: float = 1.0, punch: float = 0.6) -> Layer:
+    """A contact click: a very short burst of band-passed noise."""
+    return Layer("noise", 20_000, attack=0.0, hold=0.002, decay=_u(rng, *decay), punch=punch,
+                 bandpass=_u(rng, *centre), band_q=q, start=start, gain=gain)
+
+
+def crowd_voices(rng: random.Random, count: int, vowel: str, vowel_end: str | None = None, *, rise: float = 0.0,
+                 length: tuple[float, float] = (0.8, 1.2), spread: float = 0.12, attack: tuple[float, float] = (0.06, 0.14),
+                 shout: float = 0.0, start: float = 0.0, level: float = 1.0) -> list[Voice]:
+    """`count` people voicing the same reaction, deliberately out of step: each has their own
+    pitch, voice size, onset, length, vibrato and wander. `rise` is the pitch contour in
+    semitones (negative falls); `shout` (0-1) raises pitch and breathiness."""
+    out = []
+    for _ in range(count):
+        female = rng.random() < 0.5
+        pitch = (_u(rng, 185, 290) if female else _u(rng, 95, 155)) * (1 + 0.45 * shout * _u(rng, 0.6, 1.2))
+        dur = _u(rng, *length)
+        a = _u(rng, *attack)
+        out.append(Voice(pitch, pitch * 2 ** (rise * _u(rng, 0.6, 1.3) / 12) if rise else None, glide=dur * _u(rng, 0.5, 0.9),
+                         vowel=vowel, vowel_end=vowel_end, formant_shift=_u(rng, 1.1, 1.22) if female else _u(rng, 0.94, 1.05),
+                         breath=min(0.8, _u(rng, 0.1, 0.25) + 0.3 * shout), vibrato=(_u(rng, 4.0, 6.5), _u(rng, 0.1, 0.35)),
+                         jitter=_u(rng, 0.2, 0.6), attack=a, hold=max(0.0, dur * 0.45 - a), decay=dur * 0.55, curve=1.3,
+                         start=start + _u(rng, 0.0, spread), gain=level * _u(rng, 0.55, 1.0)))
+    return out
+
+
+def claps(rng: random.Random, count: int, span: float, *, start: float = 0.0, level: float = 0.5,
+          fade: bool = True) -> list[Layer]:
+    """Applause: `count` hand claps (band-passed noise bursts) scattered over `span` seconds,
+    thinning out towards the end when `fade` is set."""
+    out = []
+    for _ in range(count):
+        at = span * (rng.random() ** (1.6 if fade else 1.0))
+        g = level * _u(rng, 0.4, 1.0) * ((1 - 0.7 * at / span) if fade else 1.0)
+        out.append(Layer("noise", 20_000, attack=0.0, hold=0.0015, decay=_u(rng, 0.018, 0.05), curve=2.5,
+                         bandpass=_u(rng, 900, 2600), band_q=_u(rng, 1.2, 2.5), start=start + at, gain=g))
+    return out
+
+
+def babble(rng: random.Random, count: int, span: float, *, level: float = 0.5) -> list[Voice]:
+    """Indistinct chatter: `count` short syllables from many people, at random times within `span`."""
+    vowels = list(VOWELS)
+    out = []
+    for _ in range(count):
+        female = rng.random() < 0.5
+        pitch = _u(rng, 180, 280) if female else _u(rng, 95, 150)
+        dur = _u(rng, 0.1, 0.32)
+        out.append(Voice(pitch, pitch * _u(rng, 0.8, 1.25), vowel=rng.choice(vowels), vowel_end=rng.choice(vowels),
+                         formant_shift=_u(rng, 1.1, 1.22) if female else _u(rng, 0.94, 1.05), breath=_u(rng, 0.2, 0.45),
+                         jitter=_u(rng, 0.3, 0.8), attack=_u(rng, 0.015, 0.04), hold=dur * 0.4, decay=dur * 0.6,
+                         start=_u(rng, 0.0, span), gain=level * _u(rng, 0.3, 1.0)))
+    return out
+
+
+def knock(rng: random.Random) -> Sound:
+    """Struck object: a wood block, a metal bar or a hollow shell, by modal synthesis."""
+    material = rng.choice(["wood", "metal", "shell"])
+    if material == "wood":
+        body = modes(rng, _u(rng, 350, 900), WOOD_RATIOS, _u(rng, 0.06, 0.14), tilt=0.5, damping=0.5)
+    elif material == "metal":
+        body = modes(rng, _u(rng, 500, 1400), BAR_RATIOS, _u(rng, 0.5, 1.2), tilt=0.7, damping=0.75)
+    else:
+        body = modes(rng, _u(rng, 140, 320), SHELL_RATIOS, _u(rng, 0.08, 0.2), tilt=0.6, damping=0.7, drop=_u(rng, 1, 4))
+    return Sound((body, tick(rng, (2000, 6000), (0.004, 0.012), gain=_u(rng, 0.2, 0.5))), noise_seed=_noise_seed(rng))
+
+
+def crowd(rng: random.Random) -> Sound:
+    """Crowd reaction: a rising "oooh", a falling "aww", or a cheer with applause."""
+    reaction = rng.choice(["ooh", "aww", "cheer"])
+    if reaction == "ooh":
+        layers = crowd_voices(rng, rng.randint(12, 20), "oo", "oh", rise=_u(rng, 3, 6), length=(0.9, 1.2))
+    elif reaction == "aww":
+        layers = crowd_voices(rng, rng.randint(12, 20), "aw", "oh", rise=-_u(rng, 4, 7), length=(0.8, 1.1))
+    else:
+        layers = crowd_voices(rng, rng.randint(16, 24), "ae", rng.choice(["ee", "oh"]), rise=_u(rng, 2, 5),
+                              length=(1.0, 1.5), shout=1.0, spread=0.2) + claps(rng, rng.randint(30, 50), 1.5)
+    return Sound(tuple(layers), reverb=(_u(rng, 0.4, 0.7), _u(rng, 0.1, 0.2)), noise_seed=_noise_seed(rng))
+
+
 KINDS: dict[str, Callable[[random.Random], Sound]] = {
     "blip": blip, "confirm": confirm, "deny": deny, "coin": coin, "jump": jump,
     "laser": laser, "hit": hit, "explosion": explosion, "powerup": powerup, "whoosh": whoosh,
+    "knock": knock, "crowd": crowd,
 }
 
 # Game-specific kinds live in local/sfx/*.py (git-ignored), each defining its own KINDS dict.

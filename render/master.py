@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import numpy as np
 import pyloudnorm
-from pedalboard import Compressor, Delay, Gain, HighpassFilter, LowpassFilter, Pedalboard, Reverb
+from pedalboard import (Bitcrush, Compressor, Delay, Distortion, Gain, HighpassFilter, LowpassFilter, Pedalboard,
+                        Resample, Reverb)
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
-from scipy.signal import resample_poly
+from scipy.signal import butter, resample_poly, sosfilt
 
 TARGET_LUFS = -16.0
 CEILING_DBTP = -1.0
@@ -22,6 +23,11 @@ LIMITER_WINDOW_MS = 10.0
 # override any key per stem through its spec's `fx` (e.g. {"lead": {"lowpass": 3000}}).
 # Keys: highpass, lowpass (Hz); compressor (threshold dB, ratio); chorus (rate Hz, depth, mix);
 # delay (beats, feedback, mix); reverb (room size, wet); gain_db.
+# Lo-fi colour (sampler, tape and vinyl, as in lo-fi hip-hop):
+#   saturation (drive dB, tape-style soft clipping), bitcrush (bit depth),
+#   resample (Hz: zero-order-hold sample-rate reduction; 26040 is the SP-1200's rate),
+#   wow (rate Hz, depth ms: slow tape-speed wobble), crackle (level 0-1: vinyl crackle and hiss).
+# wow and crackle repeat exactly once per loop, so they never break the loop point.
 STEM_FX = {
     "pads": {"highpass": 110, "reverb": (0.6, 0.22), "gain_db": -2.0},
     "bass": {"highpass": 32, "compressor": (-20, 2.5), "gain_db": 0.0},
@@ -43,7 +49,45 @@ def pre_board(fx: dict) -> Pedalboard:
     if "compressor" in fx:
         threshold, ratio = fx["compressor"]
         board.append(Compressor(threshold_db=threshold, ratio=ratio, attack_ms=8, release_ms=120))
+    if fx.get("saturation"):
+        board += [Distortion(drive_db=fx["saturation"]), Gain(gain_db=-fx["saturation"] / 2)]
+    if fx.get("resample"):
+        board.append(Resample(target_sample_rate=fx["resample"], quality=Resample.Quality.ZeroOrderHold))
+    if fx.get("bitcrush"):
+        board.append(Bitcrush(bit_depth=fx["bitcrush"]))
     return Pedalboard(board)
+
+
+def _loop_lfo(n: int, loop_frames: int, rate_hz: float, sample_rate: int) -> np.ndarray:
+    """Phase (radians) of an LFO with a whole number of cycles per loop, a function of position in the loop."""
+    cycles = max(1, round(rate_hz * loop_frames / sample_rate))
+    return 2 * np.pi * cycles * (np.arange(n) % loop_frames) / loop_frames
+
+
+def loop_wow(audio: np.ndarray, sample_rate: int, loop_frames: int, rate_hz: float, depth_ms: float) -> np.ndarray:
+    """Tape wow: the whole stem read through a delay swinging between 0 and depth_ms, which bends
+    the pitch slowly up and down. Exactly periodic over the loop, like loop_chorus."""
+    delay = depth_ms * sample_rate / 1000 * 0.5 * (1 - np.cos(_loop_lfo(len(audio), loop_frames, rate_hz, sample_rate)))
+    pos = np.arange(len(audio)) - delay
+    i0 = np.floor(pos).astype(np.int64)
+    frac = (pos - i0)[:, None]
+    i0c, i1c = np.clip(i0, 0, len(audio) - 1), np.clip(i0 + 1, 0, len(audio) - 1)
+    return audio[i0c] * (1 - frac) + audio[i1c] * frac
+
+
+def vinyl_crackle(frames: int, sample_rate: int, level: float, channels: int = 2, seed: int = 0) -> np.ndarray:
+    """One loop of vinyl surface noise: sparse clicks of random size (a few big pops, many small
+    ticks) over a faint band-limited hiss. Seeded, so every build gives the same samples."""
+    rng = np.random.default_rng(seed)
+    out = np.zeros((frames, channels))
+    for c in range(channels):
+        count = rng.poisson(35 * frames / sample_rate)
+        at = rng.integers(0, frames, count)
+        out[at, c] = rng.choice([-1.0, 1.0], count) * rng.pareto(3.0, count).clip(0, 6) * 0.25
+        hiss = rng.normal(0.0, 0.015, frames)
+        out[:, c] += hiss
+    sos = butter(2, [800, 9000], btype="bandpass", fs=sample_rate, output="sos")
+    return sosfilt(sos, np.vstack([out, out]), axis=0)[frames:] * level  # filtered as a loop: no seam
 
 
 def loop_chorus(audio: np.ndarray, sample_rate: int, loop_frames: int, rate_hz: float, depth: float, mix: float,
@@ -90,11 +134,17 @@ def apply_fx(stem: str, audio: np.ndarray, sample_rate: int, overrides: dict | N
     """audio is (frames, channels), laid out as whole loops; pedalboard wants (channels, frames)."""
     fx = _fx(stem, overrides)
     out = pre_board(fx)(audio.T.astype(np.float32), sample_rate, reset=True).T.astype(np.float64)
+    loop_frames = loop_frames or len(out)
     if fx.get("chorus"):
         rate, depth, mix = fx["chorus"]
-        out = loop_chorus(out, sample_rate, loop_frames or len(out), rate, depth, mix)
-    out = stem_board(stem, overrides, bpm)(out.T.astype(np.float32), sample_rate, reset=True)
-    return out.T.astype(np.float64)
+        out = loop_chorus(out, sample_rate, loop_frames, rate, depth, mix)
+    if fx.get("wow"):
+        out = loop_wow(out, sample_rate, loop_frames, *fx["wow"])
+    out = stem_board(stem, overrides, bpm)(out.T.astype(np.float32), sample_rate, reset=True).T.astype(np.float64)
+    if fx.get("crackle"):
+        crackle = vinyl_crackle(loop_frames, sample_rate, fx["crackle"], out.shape[1], seed=sum(map(ord, stem)))
+        out += np.tile(crackle, (-(-len(out) // loop_frames), 1))[: len(out)]
+    return out
 
 
 def true_peak_db(audio: np.ndarray) -> float:
@@ -128,6 +178,25 @@ def limiter_envelope(audio: np.ndarray, sample_rate: int, ceiling_db: float = LI
     return np.minimum(env, need)[pad : pad + n].astype(np.float64)
 
 
+STEM_CEILING_DB = CEILING_DBTP - 0.05
+ISP_HEADROOM_DB = 3.0  # inter-sample peaks practically never exceed the sample peak by more
+
+
+def stem_envelope(stems: dict[str, np.ndarray], gain: float, sample_rate: int) -> np.ndarray | float:
+    """Extra gain reduction so no single stem crosses the ceiling either.
+
+    A stem can peak above the mix when parts cancel in the sum (a kick against the bass). The
+    result is merged into the one shared envelope, so the stems still sum to the mix. A stem
+    whose sample peak is well under the ceiling is skipped, and one that stays under it gets an
+    envelope of exactly 1, so cues that never needed this are unchanged bit for bit."""
+    env: np.ndarray | float = 1.0
+    skip = 10 ** ((STEM_CEILING_DB - ISP_HEADROOM_DB) / 20)
+    for audio in stems.values():
+        if np.max(np.abs(audio)) * gain > skip:
+            env = np.minimum(env, limiter_envelope(audio * gain, sample_rate, ceiling_db=STEM_CEILING_DB))
+    return env
+
+
 def master(stems: dict[str, np.ndarray], sample_rate: int) -> tuple[dict[str, np.ndarray], dict]:
     """Return mastered stems and a report. Iterates gain and limiting to land on target."""
     mix = sum(stems.values())
@@ -137,6 +206,7 @@ def master(stems: dict[str, np.ndarray], sample_rate: int) -> tuple[dict[str, np
         lufs = integrated_lufs(mix * gain * env[:, None], sample_rate)
         gain *= 10 ** ((TARGET_LUFS - lufs) / 20)
         env = limiter_envelope(mix * gain, sample_rate)
+        env = np.minimum(env, stem_envelope(stems, gain, sample_rate))
     scale = (gain * env)[:, None]
     out = {name: audio * scale for name, audio in stems.items()}
     mastered_mix = mix * scale

@@ -15,12 +15,14 @@ Each **level** (a stage, area or scene of your game) has **cues**, one per game 
 Every file loops seamlessly on an exact bar boundary, and the same seed always produces the
 same files, bit for bit.
 
-> Ten example levels ship with the project (meadow, desert, tundra, volcano, void, swamp,
-> reef, autumn, crystal caves, crimson keep), each with its own key, tempo and instruments.
+> Eleven example levels ship with the project (meadow, desert, tundra, volcano, void, swamp,
+> reef, autumn, crystal caves, crimson keep, and back alley, a lo-fi hip-hop level), each
+> with its own key, tempo and instruments.
 > Use them, change them, or add your own (see [Adding a level](#adding-a-level)).
 
-It also makes short **sound effects** (coins, jumps, lasers, hits, explosions, UI blips...)
-with a small procedural synthesiser, from seeds in the same way. See
+It also makes short **sound effects** (coins, jumps, lasers, hits, explosions, UI blips,
+struck objects, crowd reactions, looping ambiences...) with a small procedural synthesiser,
+from seeds in the same way. See
 [Sound effects](#sound-effects).
 
 ## Requirements
@@ -232,7 +234,7 @@ LEVEL = LevelSpec(
     area="lighthouse",
     key="D mixolydian",                          # tonic + ionian/dorian/phrygian/lydian/mixolydian/aeolian/locrian
     progressions=[("I", "vii", "IV", "I"),       # one numeral per bar; case is ignored, chords are diatonic
-                  ("I", "ii", "IV", "v")],       # the seed picks one
+                  ("I7", "ii7", "IV9", "v")],    # the seed picks one; 7 / 9 add a diatonic seventh / ninth
     bars=16,
     cues={
         "calm": CueSpec(                         # cue names are free-form; the first is the default
@@ -274,24 +276,66 @@ a tuple is a literal value.
 | `hits` | low hits on chord roots | `bars` (every, odd, phrase), `beats`, `length`, `roll` |
 | `tremolo` | held root and fifth, high | `interval` |
 | `ostinato` | repeating scale figure | `rate`, `shape` |
+| `drums` | a drum kit inside a melodic stem, e.g. extra percussion as an intensity layer in `danger` (one per stem) | `kit` (a `Kit(...)` or a list of them) |
 
-Drums: `Kit(V(note, pattern, pattern..., vel=, prob=, accent=, alt=), ..., fills=[...], crash=49, kit=0)`.
+A size option such as `size=4` on `sustain`, `stabs` or `pulse` voices all four notes of a
+seventh chord; with the default 3, the seed's voice leading picks three of them (often a
+rootless voicing).
+
+Drums: `Kit(V(note, pattern, pattern..., vel=, prob=, accent=, alt=, shift=), ..., fills=[...], crash=49, kit=0, humanize=0)`.
 `note` is a General MIDI drum note (36 kick, 38 snare, 42 closed hat, 70 maracas, …), each
 pattern a tuple of onsets in beats; the seed picks one pattern per voice. `kit` selects a
 GeneralUser GS drum kit: 0 standard, 8 room, 16 power, 24 electronic, 25 808/909, 32 jazz,
-40 brush, 48 orchestral. Shared rhythms and fills: `EIGHTHS`, `SIXTEENTHS`, `OFFBEATS`,
-`QUARTERS`, `FILLS[...]` in `generators/common/arranger.py`.
+40 brush, 48 orchestral. `shift` nudges a voice in ticks (480 per beat): positive plays behind
+the beat, like a lazy hip-hop snare (`shift=18` is about 25 ms at 96 BPM). `humanize` spreads
+every hit randomly by up to that many ticks. Shared rhythms and fills: `EIGHTHS`,
+`SIXTEENTHS`, `OFFBEATS`, `QUARTERS`, `FILLS[...]`, and for hip-hop `BOOMBAP_KICKS`,
+`BACKBEAT`, `GHOSTS`, `HATS_GAPPED`, `TRAP_HATS`, with the bass libraries `BASS_BOOMBAP` and
+`BASS_FUNK` (pass them wrapped in a list, `patterns=[BASS_BOOMBAP]`, since a bare list means
+"the seed picks one"), all in `generators/common/arranger.py`.
+
+### Swing and hip-hop
+
+`CueSpec(..., swing=0.58, swing_unit=0.25)` swings a whole cue, MPC style: within each pair of
+sixteenths (or eighths with `swing_unit=0.5`) the second moves from 50% to `swing` of the way
+through the pair. 0.5 is straight, 0.54-0.62 suits hip-hop, 0.66 is a triplet shuffle, 0.75 the
+maximum. Swing alone sounds mechanical, so it combines with per-voice `shift` (snare behind
+the beat, hats a touch ahead) and `humanize`, the approach usually credited to J Dilla's
+nudged MPC programming. Swing is a time warp of every note, so loops, monophony and bar
+lengths are unaffected. See `generators/alley.py` for a complete lo-fi boom-bap level.
+
+Hip-hop tempos are limited by the exact-loop rule: **75, 80 and 96** BPM are the closest to
+the usual 70-95 range.
 
 Effects (`fx`) keys per stem: `highpass`, `lowpass` (Hz), `compressor` (threshold dB, ratio),
 `chorus` (rate Hz, depth 0-1, mix), `delay` (beats, feedback, mix), `reverb` (room size, wet),
-`gain_db`. Defaults are in `render/master.py`.
+`gain_db`, and for lo-fi colour `saturation` (drive dB, tape-style soft clipping), `bitcrush`
+(bit depth), `resample` (Hz: zero-order-hold sample-rate reduction, e.g. 26040 for an SP-1200
+grit), `wow` (rate Hz, depth ms: slow tape wobble) and `crackle` (level, about 0.02-0.06: vinyl
+crackle and hiss). `wow` and `crackle` repeat exactly once per loop, so they cannot break the
+loop point. Defaults are in `render/master.py`.
 
 ## Sound effects
 
 Short one-shot effects, built by a small synthesiser in numpy (`sfx/`): oscillators (sine,
 triangle, band-limited saw and square, sample-and-hold noise), pitch glides, steps and
-vibrato, attack/hold/decay envelopes with punch, swept filters, and drive, bit-crush, echo
-and reverb. No samples, soundfonts or models are involved. Each **kind** of effect is a
+vibrato, attack/hold/decay envelopes with punch, swept filters (including a resonant
+band-pass), random pitch wander, and drive, bit-crush, echo and reverb. Two more layer
+types cover what oscillators do badly:
+
+- `Modes`: modal synthesis, the usual way to synthesise impacts in games. A struck object
+  is a few exponentially decaying partials at fixed ratios (`RING_RATIOS` for a rim or bell,
+  `BAR_RATIOS`, `SHELL_RATIOS` for a ball, `WOOD_RATIOS`), with an optional pitch drop at the
+  strike. `presets.modes()` builds one with seeded detuning.
+- `Voice`: source-filter voice synthesis. A band-limited glottal pulse plus breath noise
+  through three formant resonators, with a vowel that can morph (`oo`, `oh`, `aw`, `ah`, `uh`,
+  `ae`, `eh`, `ee`) and a pitch contour. `presets.crowd_voices()` makes a crowd reaction from
+  many of them, each with its own pitch, voice size, onset and wander so they never line up;
+  `claps()` adds applause and `babble()` indistinct chatter.
+
+A Sound with `loop=8.0` renders a **seamless loop** for ambiences: whatever rings past the
+end is folded back onto the start, and effects run over three copies of which the middle is
+kept, as for the music. No samples, soundfonts or models are involved. Each **kind** of effect is a
 preset that turns a seed into synth settings, the way a level turns a seed into an
 arrangement:
 
@@ -307,6 +351,8 @@ arrangement:
 | `explosion` | crunchy noise falling in pitch and brightness, with a sub thump |
 | `powerup` | a rising sweep with vibrato, or a fast rising arpeggio |
 | `whoosh` | swing / dash: filtered noise that swells and opens up |
+| `knock` | a struck wood block, metal bar or hollow shell (modal synthesis) |
+| `crowd` | a crowd's rising "oooh", falling "aww", or a cheer with applause |
 
 ```bash
 make sfx KIND=coin SEEDS=1-16                # generate 16 coins
@@ -324,14 +370,17 @@ sounds/<kind>/
 └── <kind>_seed<N>.json    synth settings, length, level, code hashes, tool versions
 ```
 
-Every effect is under 3 seconds, trimmed so it starts at once and ends in silence (10 ms
+Every one-shot effect is under 3 seconds, trimmed so it starts at once and ends in silence (10 ms
 fade-out), and peak-normalised to just under -1 dBTP. Effects are not loudness-matched to
 each other or to the music: set relative levels in the game. Exporting several seeds of
 one kind (`hit:2,7,11`) numbers them, for games that pick a random variant; exporting a kind
 again replaces its earlier files in the destination.
 
+Looping ambiences are the exception: up to 30 seconds, not trimmed or faded, and peak-normalised
+around the loop point.
+
 `make sfx-check` checks length, format, silence, clipping, true peak, leading silence, the
-last sample, and that a rebuild is byte-identical.
+last sample (for loops, the loop seam instead), and that a rebuild is byte-identical.
 
 To add a kind, write a function `(rng) -> Sound` in `sfx/presets.py` and register it in
 `KINDS`. `make test` fuzzes 25 seeds of every kind for length, level and a clean ending.

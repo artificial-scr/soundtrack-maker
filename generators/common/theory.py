@@ -19,6 +19,7 @@ MODES = {
 }
 
 ROMAN = {"i": 0, "ii": 1, "iii": 2, "iv": 3, "v": 4, "vi": 5, "vii": 6}
+CHORD_SUFFIXES = {"": 0, "7": 4, "9": 5}  # chord size; 0 = the caller's default (a triad)
 
 
 def parse_pc(name: str) -> int:
@@ -88,7 +89,13 @@ class Key:
         return out
 
     def chord(self, roman: str, size: int = 3) -> "Chord":
-        degree = ROMAN[roman.lower()]
+        """Diatonic chord on a roman numeral; case is ignored. A suffix adds stacked thirds:
+        "ii7" is a seventh chord (4 notes), "IV9" a ninth chord (5 notes), all in the key."""
+        numeral, suffix = roman.lower().rstrip("79"), roman[len(roman.rstrip("79")):]
+        if numeral not in ROMAN or suffix not in CHORD_SUFFIXES:
+            raise ValueError(f"unknown chord {roman!r}: expected a roman numeral i-vii, optionally with 7 or 9")
+        degree = ROMAN[numeral]
+        size = CHORD_SUFFIXES[suffix] or size
         degrees = tuple(degree + 2 * k for k in range(size))
         return Chord(roman, degree, tuple(self.pitch(d) % 12 for d in degrees))
 

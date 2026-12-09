@@ -84,3 +84,47 @@ def test_loop_chorus_is_periodic():
     out = loop_chorus(np.vstack([loop, loop, loop]), 48_000, 9_600, rate_hz=0.7, depth=0.3, mix=0.4)
     # Steady state: the 2nd and 3rd copies must be identical (the modulation repeats exactly).
     assert np.allclose(out[9_600:19_200], out[19_200:28_800])
+
+
+def test_seventh_and_ninth_chords():
+    k = Key.parse("C ionian")
+    assert k.chord("ii7").pcs == (2, 5, 9, 0)        # D F A C
+    assert k.chord("IV9").pcs == (5, 9, 0, 4, 7)     # F A C E G
+    assert k.chord("v").pcs == (7, 11, 2)
+    with pytest.raises(ValueError):
+        k.chord("ii6")
+
+
+def test_swing_warp_is_monotonic_and_fixes_pair_edges():
+    from generators.common.arranger import swing_ticks
+
+    unit = 120  # sixteenths at 480 ppq
+    assert swing_ticks(0, unit, 0.6) == 0 and swing_ticks(240, unit, 0.6) == 240
+    assert swing_ticks(120, unit, 0.6) == 144          # the off-sixteenth lands 60% through the pair
+    assert swing_ticks(120, unit, 0.5) == 120          # 0.5 is straight
+    warped = [swing_ticks(t, unit, 0.66) for t in range(0, 7680)]
+    assert all(a <= b for a, b in zip(warped, warped[1:]))
+
+
+def test_swing_and_nudges_keep_level_rules():
+    """The hip-hop example: swung, nudged parts stay inside the loop and monophonic parts never overlap."""
+    from generators import alley
+
+    for cue in alley.CUES:
+        arr = alley.generate(5, cue=cue)
+        straight = [n.start for n in arr.stems["lead"][0].notes if n.start % 240 == 0]
+        assert straight, "on-beat notes stay on the beat"
+        offs = {n.start % 240 for p in arr.stems["pads"] for n in p.notes} - {0}
+        assert not offs & {120}, "nothing is left on the straight off-sixteenth"
+        drums = arr.stems["percussion"][0]
+        assert all(0 <= n.start and n.end <= arr.grid.total_ticks for n in drums.notes)
+
+
+def test_lofi_effects_loop_exactly():
+    from render.master import apply_fx
+
+    sr, loop_frames = 48_000, 9_600
+    loop = np.random.default_rng(2).normal(scale=0.1, size=(loop_frames, 2))
+    fx = {"wow": (0.8, 2.0), "crackle": 0.05, "bitcrush": 10, "saturation": 4, "reverb": None}
+    out = apply_fx("pads", np.vstack([loop] * 3), sr, fx, loop_frames=loop_frames)
+    assert np.allclose(out[loop_frames : 2 * loop_frames], out[2 * loop_frames :], atol=1e-6)

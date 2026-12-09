@@ -39,7 +39,7 @@ def sfx_name(kind: str, seed: int, ext: str) -> str:
 def build_one(kind: str, seed: int, out_root: Path) -> dict:
     sound = presets.make(kind, seed)
     sr = synth.SAMPLE_RATE
-    audio, report = finish.finish(synth.render(sound, sr), sr)
+    audio, report = finish.finish(synth.render(sound, sr), sr, loop=bool(sound.loop))
     out_dir = out_root / kind
     out_dir.mkdir(parents=True, exist_ok=True)
     sf.write(out_dir / sfx_name(kind, seed, "wav"), audio, sr, subtype="PCM_24")

@@ -19,7 +19,7 @@ from .grid import Grid
 from .markov import Cell, MelodyNote, StepMarkov, choose_cells, write_melody
 from .motif import Motif
 from .rng import sub_rng, weighted_choice
-from .stems import Arrangement, Part
+from .stems import Arrangement, Note, Part
 from .theory import Chord, Key, lowest_pitch_with_pc
 
 STEMS = ["pads", "bass", "percussion", "lead", "danger"]
@@ -55,10 +55,12 @@ class DrumVoice:
     prob: float = 1.0  # chance each hit sounds
     accent: int = 8  # extra velocity on the downbeat
     alt: float = 0.15  # chance per bar of swapping to another pattern
+    shift: int = 0  # timing nudge in ticks (480 per beat): + plays behind the beat (a lazy snare), - ahead
 
 
-def V(note: int, *patterns: tuple[float, ...], vel: int = 70, prob: float = 1.0, accent: int = 8, alt: float = 0.15) -> DrumVoice:
-    return DrumVoice(note, tuple(patterns), vel, prob, accent, alt)
+def V(note: int, *patterns: tuple[float, ...], vel: int = 70, prob: float = 1.0, accent: int = 8, alt: float = 0.15,
+      shift: int = 0) -> DrumVoice:
+    return DrumVoice(note, tuple(patterns), vel, prob, accent, alt, shift)
 
 
 @dataclass(frozen=True)
@@ -68,10 +70,11 @@ class DrumSpec:
     crash: int = 0  # cymbal note on phrase starts (0 = none)
     kit: int = 0  # GM/GS drum kit program (0 standard, 8 room, 16 power, 24 electronic, 25 808, 32 jazz, 40 brush, 48 orchestral)
     volume: int = 100
+    humanize: int = 0  # random timing spread per hit, +/- ticks
 
 
-def Kit(*voices: DrumVoice, fills=(), crash: int = 0, kit: int = 0, volume: int = 100) -> DrumSpec:
-    return DrumSpec(tuple(voices), tuple(fills), crash, kit, volume)
+def Kit(*voices: DrumVoice, fills=(), crash: int = 0, kit: int = 0, volume: int = 100, humanize: int = 0) -> DrumSpec:
+    return DrumSpec(tuple(voices), tuple(fills), crash, kit, volume, humanize)
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,8 @@ class CueSpec:
     percussion: list[DrumSpec]
     lead: list
     danger: list
+    swing: float = 0.5  # 0.5 straight; MPC-style 0.54-0.62 for hip-hop, 0.66 triplet shuffle (max 0.75)
+    swing_unit: float = 0.25  # the note value that swings, in beats: 0.25 sixteenths, 0.5 eighths
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,15 @@ FILLS = {
     "half": ((3, 38), (3.25, 38), (3.5, 38), (3.75, 38)),
     "toms_low": ((3, 47), (3.25, 45), (3.5, 43), (3.75, 41)),
 }
+
+# Hip-hop drum patterns (onset beats in a 4/4 bar): boom-bap kicks with the syncopated
+# "and" pushes, backbeat snares, and hats with gaps.
+BOOMBAP_KICKS = [(0, 1.5, 2.5), (0, 0.75, 2.5), (0, 1.75, 2.5, 3.25), (0, 2.25, 2.5), (0, 0.5, 2.5, 2.75)]
+BACKBEAT = (1, 3)
+GHOSTS = (0.75, 1.75, 2.25, 3.75)  # quiet snare ghost notes between the backbeats
+HATS_GAPPED = [(0, 0.5, 1, 1.5, 2, 2.5, 3), (0, 0.5, 1, 2, 2.5, 3, 3.5), EIGHTHS]
+TRAP_HATS = [tuple(i * 0.25 for i in range(16)), tuple(i * 0.25 for i in range(16) if i not in (6, 7, 14)),
+             tuple(i * 0.25 for i in range(12)) + (3.0, 3.125, 3.25, 3.375, 3.5, 3.625, 3.75, 3.875)]
 
 CELLS: dict[str, tuple[list[Cell], list[float]]] = {
     "long": ([((4, F),), ((2, F), (2, F)), ((3, F), (1, F)), ((2, F), (2, R))], [2, 3, 2, 1.5]),
@@ -416,6 +430,19 @@ BASS_ROOTS = [
     ((0, "R", 1), (1, "5", 1), (2, "8", 1), (3, "5", 1)),
     ((0, "R", 1.5), (1.5, "5", 1), (2.5, "R", 1.5)),
 ]
+# Hip-hop bass lines: syncopated, leaving room for the kick and snare (pass as `patterns`).
+BASS_BOOMBAP = [
+    ((0, "R", 1.25), (1.5, "R", 0.5), (2.5, "5", 1.0), (3.5, "APP", 0.5)),
+    ((0, "R", 0.75), (0.75, "8", 0.5), (2.5, "R", 1.25)),
+    ((0, "R", 1.5), (1.75, "R", 0.25), (2.5, "5", 0.75), (3.25, "R", 0.5)),
+    ((0, "R", 2.5), (2.5, "3", 0.5), (3, "5", 1)),
+    ((0, "R", 0.5), (0.75, "R", 1.0), (2.75, "5", 0.75), (3.5, "APP", 0.5)),
+]
+BASS_FUNK = [  # sixteenth-note funk, octave pops
+    ((0, "R", 0.25), (0.5, "8", 0.25), (0.75, "R", 0.25), (1.5, "R", 0.25), (2, "5", 0.25), (2.5, "8", 0.25), (3, "R", 0.5), (3.75, "APP", 0.25)),
+    ((0, "R", 0.5), (0.75, "R", 0.25), (1.25, "8", 0.25), (2, "R", 0.25), (2.25, "5", 0.25), (2.75, "8", 0.25), (3.5, "5", 0.5)),
+    ((0, "R", 0.25), (0.25, "8", 0.25), (1, "R", 0.5), (1.75, "5", 0.25), (2.5, "R", 0.25), (3, "8", 0.25), (3.25, "5", 0.25), (3.5, "R", 0.25)),
+]
 BASS_DRIVE = [
     ("R", "R", "R", "R", "R", "R", "R", "R"),
     ("R", "8", "R", "8", "R", "8", "R", "8"),
@@ -720,13 +747,15 @@ WRITERS: dict[str, Callable[[Ctx, PartSpec, random.Random, dict], list[Part]]] =
     "roots": w_roots, "drive": w_drive, "pedal": w_pedal, "walk": w_walk, "bass_sustain": w_bass_sustain,
     "melody": w_melody,
     "drone": w_drone, "hits": w_hits, "tremolo": w_tremolo, "ostinato": w_ostinato,
-}
+}  # plus "drums", registered after the drum section below
 
 # ---------------------------------------------------------------- drums
 
 
-def write_drums(ctx: Ctx, d: DrumSpec, rng: random.Random) -> Part:
-    part = Part("kit", program=d.kit, lo=27, hi=87, drums=True, volume=d.volume)
+def write_drums(ctx: Ctx, d: DrumSpec, rng: random.Random, name: str = "kit") -> Part:
+    part = Part(name, program=d.kit, lo=27, hi=87, drums=True, volume=d.volume)
+    total = ctx.grid.total_ticks
+    shifts = {v.note: v.shift for v in d.voices}
     chosen = [rng.randrange(len(v.patterns)) for v in d.voices]
     for bar in range(ctx.grid.bars):
         fill_bar = bool(d.fills) and bar % PHRASE_BARS == PHRASE_BARS - 1
@@ -749,8 +778,38 @@ def write_drums(ctx: Ctx, d: DrumSpec, rng: random.Random) -> Part:
         if d.crash and bar % PHRASE_BARS == 0:
             hits[(ctx.t(bar), d.crash)] = vel(rng, 98, 3)
         for (tick, note), v_ in sorted(hits.items()):
-            part.add(tick, ctx.grid.ppq // 4, note, v_)
+            nudge = shifts.get(note, 0) + (rng.randint(-d.humanize, d.humanize) if d.humanize else 0)
+            if nudge:  # wraps round the loop, so a hit nudged off either end comes back at the other
+                tick = (tick + nudge) % total
+            part.add(tick, min(ctx.grid.ppq // 4, total - tick), note, v_)
     return part
+
+
+def w_drums(ctx: Ctx, s: PartSpec, rng: random.Random, o: dict) -> list[Part]:
+    """A drum kit inside a melodic stem (e.g. extra percussion as an intensity layer).
+    opts: kit (a Kit(...), or a list of them to choose from). One per stem: drums share channel 10."""
+    return [write_drums(ctx, o["kit"], rng, s.name or "drums")]
+
+
+WRITERS["drums"] = w_drums
+
+
+def swing_ticks(tick: int, unit: int, swing: float) -> int:
+    """Swing as a time warp: within each pair of `unit`s the off-beat moves from halfway to
+    `swing` of the way through, and everything in between stretches with it. The warp is
+    monotonic and fixes every pair boundary, so note order, monophony and the loop end are kept."""
+    pair = 2 * unit
+    base, r = divmod(tick, pair)
+    split = swing * pair
+    warped = r * split / unit if r <= unit else split + (r - unit) * (pair - split) / unit
+    return base * pair + int(round(warped))
+
+
+def apply_swing(parts: list[Part], unit: int, swing: float) -> None:
+    for part in parts:
+        part.notes = [Note(swing_ticks(n.start, unit, swing), max(1, swing_ticks(n.end, unit, swing) - swing_ticks(n.start, unit, swing)),
+                           n.pitch, n.velocity) for n in part.notes]
+        part.controls = [(swing_ticks(t, unit, swing), c, v) for t, c, v in part.controls]
 
 
 # ---------------------------------------------------------------- entry point
@@ -797,6 +856,14 @@ def arrange(level: LevelSpec, seed: int, bpm: int | None = None, key: str | None
             if n > 1:
                 p.name = f"{p.name}_{n}"
         stems[stem] = parts
+    if not 0.5 <= spec.swing <= 0.75:
+        raise ValueError(f"swing must be between 0.5 (straight) and 0.75, got {spec.swing}")
+    if spec.swing != 0.5:
+        unit = grid.beat_ticks(spec.swing_unit)
+        if grid.total_ticks % (2 * unit):
+            raise ValueError(f"swing_unit {spec.swing_unit} does not divide the loop")
+        for parts in stems.values():
+            apply_swing(parts, unit, spec.swing)
     return Arrangement(level.area, cue, seed, k, grid, romans, stems)
 
 

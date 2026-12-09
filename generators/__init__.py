@@ -7,7 +7,7 @@ live in `local/generators/` (git-ignored): they are imported as part of this pac
 
 from pathlib import Path
 
-LEVELS = ["meadow", "desert", "tundra", "volcano", "void", "swamp", "reef", "autumn", "crystal", "keep"]
+LEVELS = ["meadow", "desert", "tundra", "volcano", "void", "swamp", "reef", "autumn", "crystal", "keep", "alley"]
 
 _LOCAL = Path(__file__).resolve().parent.parent / "local" / "generators"
 if _LOCAL.is_dir():

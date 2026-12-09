@@ -22,7 +22,9 @@ import soundfile as sf
 from render.master import CEILING_DBTP, true_peak_db
 from render.make_stems import parse_seeds
 from sfx import presets
-from sfx.finish import MAX_SECONDS
+from sfx.finish import MAX_LOOP_SECONDS, MAX_SECONDS
+
+from .check_audio import SEAM_MAX_RATIO, seam_ratio
 from sfx.make_sfx import SOUNDS_DIR, build_one, sfx_name
 from sfx.synth import SAMPLE_RATE
 
@@ -49,8 +51,10 @@ def check_one(path: Path) -> list[Result]:
     seconds = len(audio) / sr
     results.append(Result("format", label, sr == SAMPLE_RATE and audio.ndim == 1,
                           f"{sr} Hz, {'mono' if audio.ndim == 1 else 'multichannel'}"))
-    results.append(Result("duration", label, 0 < seconds < MAX_SECONDS and not meta.get("truncated"),
-                          f"{seconds:.3f} s (max {MAX_SECONDS})"))
+    looping = bool(meta.get("loop"))
+    limit = MAX_LOOP_SECONDS if looping else MAX_SECONDS
+    results.append(Result("duration", label, 0 < seconds <= limit and not meta.get("truncated"),
+                          f"{seconds:.3f} s (max {limit})"))
     if ogg.exists():
         frames = sf.info(ogg).frames
         results.append(Result("ogg length = wav", label, frames == len(audio), f"{frames} vs {len(audio)} frames"))
@@ -61,6 +65,10 @@ def check_one(path: Path) -> list[Result]:
     results.append(Result("not clipped", label, clipped == 0, f"{clipped} samples at full scale"))
     tp = true_peak_db(audio)
     results.append(Result("true peak", label, tp <= CEILING_DBTP, f"{tp:.2f} dBTP (ceiling {CEILING_DBTP})"))
+    if looping:
+        ratio = seam_ratio(audio[:, None])
+        results.append(Result("loop seam", label, ratio < SEAM_MAX_RATIO, f"seam jump {ratio:.2f}x the 99.5th pct of nearby jumps"))
+        return results
     loud = np.flatnonzero(np.abs(audio) >= 10 ** (ONSET_DBFS / 20))
     onset_ms = 1000 * loud[0] / sr if len(loud) else float("inf")
     results.append(Result("no leading silence", label, onset_ms <= ONSET_MS, f"reaches {ONSET_DBFS:.0f} dBFS at {onset_ms:.1f} ms"))
